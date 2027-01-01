@@ -2,7 +2,6 @@ import os
 import re
 import json
 import hashlib
-import textwrap
 import requests
 import feedparser
 from pathlib import Path
@@ -12,13 +11,18 @@ from html import escape
 from PIL import Image, ImageDraw, ImageFont
 
 # ===== конфиг =====
-SITE_URL   = os.environ.get("SITE_URL",  "https://YOURUSER.github.io/auto-dzen-agent")
-SITE_TITLE = os.environ.get("SITE_TITLE","Б/у авто без сюрпризов")
-SITE_DESC  = os.environ.get("SITE_DESC", "Проверка и обслуживание подержанных авто")
+SITE_URL = os.environ.get(
+    "SITE_URL", "https://sch771748.github.io/auto-dzen-agent"
+).rstrip("/")
+SITE_TITLE = os.environ.get("SITE_TITLE", "Б/у авто без сюрпризов")
+SITE_DESC = os.environ.get(
+    "SITE_DESC", "Проверка и обслуживание подержанных автомобилей"
+)
+
 GROQ_API_KEY = os.environ["GROQ_API_KEY"]
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
 
-# RSS-источники (проверь, что у источников есть RSS)
+# RSS-источники
 SOURCES = [
     "https://motor.ru/rss/all.rss",
     "https://www.autonews.ru/rss/",
@@ -27,7 +31,7 @@ SOURCES = [
     "https://www.kolesa.ru/rss",
 ]
 
-# ключевые слова: отбираем только «авто-б/у и обслуживание»
+# Ключевые слова: отбираем только релевантные авто-новости
 KEYWORDS = [
     "подержанн", "б/у", "пробег", "проверка авто", "диагностика",
     "obd", "ошибка", "троит", "стук", "гудит", "вариатор", "акпп",
@@ -35,15 +39,23 @@ KEYWORDS = [
     "договор купли", "осаго", "учет", "автосалон", "перекуп",
     "двигател", "коробка", "сцеплен", "генератор", "стартер",
     "катализатор", "расход", "ремонт авто", "запчаст",
+    "внедорожник", "кроссовер", "седан", "универсал", "тюнинг",
+    "обвес", "рестайлинг", "поколение", "mitsubishi", "pajero",
+    "toyota", "nissan", "hyundai", "kia", "lada", "volkswagen",
+    "bmw", "mercedes", "audi", "ford", "skoda", "reno", "duster",
 ]
 
 MAX_ARTICLES_PER_RUN = 1
 
 ROOT = Path(__file__).parent
-ARTICLES = ROOT / "articles"; ARTICLES.mkdir(exist_ok=True)
-COVERS   = ROOT / "covers";   COVERS.mkdir(exist_ok=True)
+ARTICLES = ROOT / "articles"
+COVERS = ROOT / "covers"
+ARTICLES.mkdir(exist_ok=True)
+COVERS.mkdir(exist_ok=True)
+
 PROCESSED = ROOT / "processed.json"
 FEED = ROOT / "feed.xml"
+
 
 # ===== утилиты =====
 def load_processed():
@@ -54,13 +66,24 @@ def load_processed():
             return set()
     return set()
 
+
 def save_processed(seen):
     PROCESSED.write_text(
-        json.dumps(sorted(seen), ensure_ascii=False, indent=2), encoding="utf-8")
+        json.dumps(sorted(seen), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
 
 def slug_for(title):
     h = hashlib.sha1(title.encode("utf-8")).hexdigest()[:10]
     return f"a-{h}"
+
+
+def clean_text(s):
+    s = re.sub(r"<[^>]+>", "", s or "")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
 
 def fetch_news():
     items = []
@@ -68,9 +91,8 @@ def fetch_news():
         try:
             f = feedparser.parse(url)
             for e in f.entries[:25]:
-                title = (getattr(e, "title", "") or "").strip()
-                summary = re.sub(r"<[^>]+>", "",
-                                 getattr(e, "summary", "") or "").strip()
+                title = clean_text(getattr(e, "title", ""))
+                summary = clean_text(getattr(e, "summary", ""))[:900]
                 link = (getattr(e, "link", "") or "").strip()
                 if not title or not link:
                     continue
@@ -79,36 +101,71 @@ def fetch_news():
                     continue
                 items.append({
                     "title": title,
-                    "summary": summary[:800],
+                    "summary": summary,
                     "link": link,
                 })
         except Exception as ex:
             print(f"[warn] RSS {url}: {ex}")
     return items
 
+
+def parse_json_response(raw):
+    raw = raw.strip()
+    raw = re.sub(r"^```(?:json)?\s*", "", raw)
+    raw = re.sub(r"\s*```$", "", raw)
+    return json.loads(raw)
+
+
+def sanitize_title(title):
+    title = clean_text(title)
+    title = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]+", "", title)
+    title = title.strip(" .!?—-«»\"'")
+    title = re.sub(r"\.\s*$", "", title).strip()
+    if len(title) > 80:
+        title = title[:77].rstrip() + "…"
+    if title.isupper():
+        title = title.capitalize()
+    return title
+
+
+def sanitize_html(html):
+    html = html or ""
+    # запрещаем <br/>-списки с •, заменяем на нормальные <ul>
+    html = html.replace("<br/>", " ").replace("<br>", " ")
+    html = re.sub(r"[•●▪️]\s*", "", html)
+    # убираем пустые абзацы
+    html = re.sub(r"<p>\s*</p>", "", html)
+    return html.strip()
+
+
 # ===== LLM =====
 def ask_llm(news):
-    prompt = f"""Ты — автоэксперт и мастер-приёмщик. Пишешь для людей, которые покупают или обслуживают подержанный автомобиль.
+    prompt = f"""Ты — опытный автоэксперт и редактор Дзена. Пишешь полезные и достоверные статьи про подержанные автомобили, обслуживание, ремонт и автоновинки.
 
-Тема новости: {news['title']}
-Контекст: {news['summary']}
+Новость-повод:
+Заголовок: {news['title']}
+Текст: {news['summary']}
 
-Напиши статью по требованиям:
-- Одна узкая ситуация: конкретная модель, узел, ошибка или этап покупки.
-- Структура: симптом/проблема → причины → как проверить → сколько стоит (диапазон) → что делать → чек-лист.
-- Объём 3000–5000 знаков.
-- Заголовок до 80 символов, без эмодзи, БЕЗ точки в конце, не КАПСОМ.
-- Разбей на 3–5 разделов с подзаголовками H2.
-- Не выдумывай точные цены и характеристики: пиши диапазон и «ориентировочно».
-- Не давай опасных инструкций по тормозам/подвеске/рулевому — где нужно, отправляй в сервис.
+Сначала определи тип новости:
+1. Тюнинг, обвес, спецверсия, рестайлинг культовой/старой модели → НЕ называй её «новой» и не пиши как про новый автомобиль в салоне.
+2. Новая модель или новое поколение → пиши обзор/разбор новинки.
+3. Практическая новость про обслуживание, ошибки, покупку б/у → пиши инструкцию/разбор.
+
+Требования к статье:
+- Объём: 3000–4500 знаков.
+- Заголовок: до 80 символов, без эмодзи, БЕЗ точки в конце, не КАПСОМ.
+- 3–5 разделов с подзаголовками H2.
+- Списки оформляй ТОЛЬКО тегами <ul><li>...</li></ul>. Не используй символы «•», «●» и <br/> для списков.
+- Не придумывай факты, цены, характеристики, тесты и методики, которых нет в новости. Если данных нет — пиши «ориентировочно» или не указывай цифры.
+- Никаких бессмысленных фраз и выдуманных «водяных капель», «следов скотча» и т.п.
 - Не упоминай Дзен, ИИ и источник новости.
-- В конце — короткий вопрос читателю для комментариев.
+- В конце — короткий вопрос читателю.
 
 Верни ТОЛЬКО JSON:
 {{
   "title": "итоговый заголовок статьи",
-  "category": "Покупка | Диагностика | Обслуживание | Модели | Документы",
-  "html": "<p>...</p><h2>...</h2><p>...</p>"
+  "category": "Покупка | Диагностика | Обслуживание | Модели | Новинки",
+  "html": "<p>...</p><h2>...</h2><ul><li>...</li></ul>"
 }}"""
 
     r = requests.post(
@@ -120,51 +177,65 @@ def ask_llm(news):
         json={
             "model": GROQ_MODEL,
             "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.7,
+            "temperature": 0.55,
             "response_format": {"type": "json_object"},
         },
         timeout=90,
     )
     r.raise_for_status()
-    return json.loads(r.json()["choices"][0]["message"]["content"])
+    raw = r.json()["choices"][0]["message"]["content"]
+    data = parse_json_response(raw)
+
+    data["title"] = sanitize_title(data.get("title") or news["title"])
+    data["category"] = clean_text(data.get("category") or "Авто")[:40]
+    data["html"] = sanitize_html(data.get("html") or "")
+
+    if len(re.sub(r"<[^>]+>", "", data["html"])) < 300:
+        raise ValueError("LLM вернула слишком короткий текст")
+
+    return data
+
 
 # ===== обложка =====
 def get_font(size, bold=True):
     candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold
         else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold
+        else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ]
     for p in candidates:
         if os.path.exists(p):
             return ImageFont.truetype(p, size)
     return ImageFont.load_default()
 
+
 def make_cover(title, slug, category=""):
     W, H = 1200, 630
     img = Image.new("RGB", (W, H), "#111827")
     draw = ImageDraw.Draw(img)
 
-    # градиент-фон
+    # тёмный градиент
     for y in range(H):
         t = y / H
-        r = int(17 + (30 - 17) * t)
-        g = int(24 + (41 - 24) * t)
-        b = int(39 + (59 - 39) * t)
+        r = int(15 + (34 - 15) * t)
+        g = int(23 + (48 - 23) * t)
+        b = int(42 + (72 - 42) * t)
         draw.line([(0, y), (W, y)], fill=(r, g, b))
 
-    # акцентная полоса сверху
-    draw.rectangle([0, 0, W, 12], fill="#f59e0b")
+    # верхняя акцентная полоса
+    draw.rectangle([0, 0, W, 14], fill="#f59e0b")
 
-    # категория (маленькая)
+    # категория
     if category:
         f_cat = get_font(34, bold=True)
-        draw.text((70, 60), category.upper(), font=f_cat, fill="#fbbf24")
+        draw.text((70, 58), category.upper(), font=f_cat, fill="#fbbf24")
 
-    # заголовок: подбираем размер и переносим
-    title_font_size = 88
-    f_title = get_font(title_font_size, bold=True)
+    # подбор размера и переноса заголовка
     max_w = W - 140
-    while title_font_size > 36:
+    title_font_size = 92
+    lines = []
+    while title_font_size >= 34:
         f_title = get_font(title_font_size, bold=True)
         words = title.split()
         lines, cur = [], ""
@@ -182,27 +253,28 @@ def make_cover(title, slug, category=""):
             break
         title_font_size -= 6
 
-    line_h = title_font_size + 12
+    line_h = title_font_size + 14
     total_h = line_h * len(lines)
-    y = (H - total_h) // 2 + 40
+    y = max(130, (H - total_h) // 2 + 20)
+
     for line in lines:
         w = draw.textlength(line, font=f_title)
         x = (W - w) // 2
-        # тень
         draw.text((x + 3, y + 3), line, font=f_title, fill="#000000")
         draw.text((x, y), line, font=f_title, fill="#ffffff")
         y += line_h
 
     # нижняя плашка
-    draw.rectangle([0, H - 60, W, H], fill="#0b1220")
-    f_brand = get_font(30, bold=False)
-    draw.text((70, H - 48), SITE_TITLE, font=f_brand, fill="#94a3b8")
+    draw.rectangle([0, H - 66, W, H], fill="#0b1220")
+    f_brand = get_font(28, bold=False)
+    draw.text((70, H - 50), SITE_TITLE, font=f_brand, fill="#94a3b8")
 
     out = COVERS / f"{slug}.jpg"
     img.save(out, "JPEG", quality=90, optimize=True)
     return out
 
-# ===== генерация файлов =====
+
+# ===== HTML статьи =====
 def write_article_html(article):
     return f"""<!DOCTYPE html>
 <html lang="ru">
@@ -211,19 +283,38 @@ def write_article_html(article):
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{escape(article['title'])}</title>
   <meta name="description" content="{escape(article['title'])}">
+  <style>
+    :root{{--ink:#0f172a;--muted:#475569;--accent:#d97706;}}
+    *{{box-sizing:border-box;}}
+    body{{margin:0;background:#f8fafc;color:var(--ink);
+      font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+      line-height:1.65;}}
+    article{{max-width:760px;margin:0 auto;padding:36px 20px 64px;background:#fff;}}
+    h1{{font-size:clamp(1.7rem,4vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:0 0 20px;}}
+    h2{{font-size:1.35rem;margin:32px 0 12px;color:#111827;}}
+    p{{margin:0 0 16px;color:#334155;font-size:1.05rem;}}
+    ul{{margin:0 0 18px;padding-left:22px;color:#334155;}}
+    li{{margin-bottom:8px;}}
+    .cat{{display:inline-block;margin-bottom:14px;padding:4px 10px;border-radius:999px;
+      background:#fef3c7;color:#92400e;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;}}
+    footer{{margin-top:32px;color:var(--muted);font-size:.9rem;border-top:1px solid #e2e8f0;padding-top:16px;}}
+  </style>
 </head>
 <body>
 <article>
+  <div class="cat">{escape(article['category'])}</div>
   <h1>{escape(article['title'])}</h1>
   {article['html']}
+  <footer>{escape(SITE_TITLE)} — {escape(SITE_DESC)}</footer>
 </article>
 </body>
 </html>"""
 
+
 def append_to_feed(article, slug, cover_path, when):
     article_url = f"{SITE_URL}/articles/{slug}.html"
-    cover_url   = f"{SITE_URL}/covers/{slug}.jpg"
-    cover_size  = os.path.getsize(cover_path)
+    cover_url = f"{SITE_URL}/covers/{slug}.jpg"
+    cover_size = os.path.getsize(cover_path)
 
     item = f"""  <item>
     <title>{escape(article['title'])}</title>
@@ -237,7 +328,10 @@ def append_to_feed(article, slug, cover_path, when):
 """
     if FEED.exists():
         xml = FEED.read_text(encoding="utf-8")
-        xml = xml.replace("</channel>", item + "</channel>")
+        if "</channel>" in xml:
+            xml = xml.replace("</channel>", item + "</channel>")
+        else:
+            xml += item
         FEED.write_text(xml, encoding="utf-8")
         return
 
@@ -252,6 +346,7 @@ def append_to_feed(article, slug, cover_path, when):
 </rss>
 """
     FEED.write_text(xml, encoding="utf-8")
+
 
 # ===== запуск =====
 def main():
@@ -273,11 +368,17 @@ def main():
             continue
 
         slug = slug_for(article["title"])
-        (ARTICLES / f"{slug}.html").write_text(
-            write_article_html(article), encoding="utf-8")
 
-        cover_path = make_cover(article["title"], slug, article.get("category", ""))
-        append_to_feed(article, slug, cover_path, datetime.now(timezone.utc))
+        (ARTICLES / f"{slug}.html").write_text(
+            write_article_html(article), encoding="utf-8"
+        )
+
+        cover_path = make_cover(
+            article["title"], slug, article.get("category", "")
+        )
+        append_to_feed(
+            article, slug, cover_path, datetime.now(timezone.utc)
+        )
 
         seen.add(n["link"])
         created += 1
@@ -285,6 +386,7 @@ def main():
 
     save_processed(seen)
     print(f"[done] created={created}")
+
 
 if __name__ == "__main__":
     main()
