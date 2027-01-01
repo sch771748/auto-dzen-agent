@@ -16,7 +16,7 @@ SITE_URL   = os.environ.get("SITE_URL",  "https://YOURUSER.github.io/auto-dzen-a
 SITE_TITLE = os.environ.get("SITE_TITLE","Б/у авто без сюрпризов")
 SITE_DESC  = os.environ.get("SITE_DESC", "Проверка и обслуживание подержанных авто")
 GROQ_API_KEY = os.environ["GROQ_API_KEY"]
-GROQ_MODEL   = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
 
 # RSS-источники (проверь, что у источников есть RSS)
 SOURCES = [
