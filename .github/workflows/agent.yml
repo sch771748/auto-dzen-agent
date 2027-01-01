@@ -1,1 +1,48 @@
+name: Auto Dzen Agent
 
+on:
+  schedule:
+    # Время в UTC. Москва = UTC+3.
+    # 09:00 МСК → 06:00 UTC
+    - cron: '0 6 * * *'
+    # 19:00 МСК → 16:00 UTC
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install fonts (Cyrillic)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-dejavu-core
+
+      - name: Install deps
+        run: pip install feedparser requests Pillow
+
+      - name: Run agent
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          SITE_TITLE: ${{ vars.SITE_TITLE }}
+          SITE_DESC: ${{ vars.SITE_DESC }}
+        run: python agent.py
+
+      - name: Commit & push
+        run: |
+          git config user.name "auto-dzen-agent"
+          git config user.email "agent@users.noreply.github.com"
+          git add articles covers feed.xml processed.json
+          git diff --cached --quiet && echo "no changes" && exit 0
+          git commit -m "auto: $(date -u '+%Y-%m-%d %H:%M UTC')"
+          git push
