@@ -39,7 +39,7 @@ jobs:
         run: |
           git config user.name "auto-dzen-agent"
           git config user.email "agent@users.noreply.github.com"
-          git add articles covers feed.xml processed.json
+          git add -A
           git diff --cached --quiet && echo "no changes" && exit 0
           git commit -m "auto: $(date -u '+%Y-%m-%d %H:%M UTC')"
           git push
